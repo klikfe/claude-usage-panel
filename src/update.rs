@@ -7,7 +7,7 @@ use windows::Win32::Networking::WinHttp::*;
 use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const REPO: &str = "big1111big/claude-usage-panel";
+pub const REPO: &str = "klikfe/claude-usage-panel";
 /// Tests build with this set to a local folder server; real builds always use GitHub over HTTPS.
 const BASE: Option<&str> = option_env!("UPDATE_BASE");
 

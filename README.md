@@ -6,7 +6,7 @@ A small always-on-top panel for Windows 10 and 11 showing your Claude 5-hour and
 
 ## Install
 
-1. Download `ClaudeUsageSetup.exe` from the [latest release](https://github.com/big1111big/claude-usage-panel/releases/latest) and run it.
+1. Download `ClaudeUsageSetup.exe` from the [latest release](https://github.com/klikfe/claude-usage-panel/releases/latest) and run it.
 2. If Windows says it protected your PC, that is because the file is not signed with a paid certificate. Choose **More info**, then **Run anyway**.
 3. The setup installs the panel, installs Claude Code if you don't have it, and opens Anthropic's own sign-in page if you need it.
 
@@ -33,6 +33,6 @@ You need a paid Claude plan. No admin rights are needed. To remove the panel, us
 
 One exe is the setup, the app and the uninstaller. Releases are built by GitHub from `.github/workflows/release.yml`.
 
-- **Once:** create an empty public repository named `claude-usage-panel`, then in this folder run `git init -b main` and `git remote add origin https://github.com/big1111big/claude-usage-panel.git`. For another account or name, change `REPO` in `src/update.rs` first: installed copies look for updates there.
+- **Once:** create an empty public repository named `claude-usage-panel`, then in this folder run `git init -b main` and `git remote add origin https://github.com/klikfe/claude-usage-panel.git`. For another account or name, change `REPO` in `src/update.rs` first: installed copies look for updates there.
 - **Each update:** `.\release.ps1 1.0.1 "What changed"`. It tests and builds, then pushes. GitHub publishes the setup a few minutes later, and installed panels update within about six hours, or at their next start.
 - **Build by hand:** `cargo build --release`, then rename `target/release/ClaudeUsage.exe` to `ClaudeUsageSetup.exe`.

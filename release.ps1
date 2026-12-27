@@ -9,7 +9,7 @@ function Invoke-Step([string]$What, [scriptblock]$Do) { & $Do; if ($LASTEXITCODE
 $top = git rev-parse --show-toplevel
 if (-not $top -or (Resolve-Path $top).Path -ne (Resolve-Path $PSScriptRoot).Path) { throw 'This folder is not its own Git repository yet. See "Publishing updates" in README.md.' }
 # Commits here are public, so use GitHub's no-reply address unless this repository sets another.
-if (-not (git config --local user.email)) { git config --local user.email 'big1111big@users.noreply.github.com' }
+if (-not (git config --local user.email)) { git config --local user.email 'klikfe@users.noreply.github.com' }
 $file = Join-Path $PSScriptRoot 'Cargo.toml'
 $text = [IO.File]::ReadAllText($file)
 $old = [regex]::Match($text, '(?m)^version = "(.+?)"').Groups[1].Value
