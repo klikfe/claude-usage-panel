@@ -114,6 +114,11 @@ fn erase() {
     if exe.is_file() { let _ = claude::hidden("cmd.exe").current_dir(std::env::temp_dir()).raw_arg(format!("/c ping -n 3 127.0.0.1 >nul & del /q \"{}\" & rmdir \"{}\"", exe.display(), dir.display())).spawn(); }
 }
 
+/// Opens the account page in its own window, from the panel's menu.
+pub fn open_account() { if let Ok(exe) = std::env::current_exe() { let _ = std::process::Command::new(exe).arg("--connect").spawn(); } }
+/// Tells a running panel to look at the account again.
+fn tell_app() { unsafe { if let Ok(h) = FindWindowW(w!("ClaudeUsagePanel"), None) { let _ = PostMessageW(Some(h), crate::LOOK, WPARAM(0), LPARAM(0)); } } }
+
 fn launch() { let _ = std::process::Command::new(target()).current_dir(home()).spawn(); }
 
 fn update() {
@@ -122,18 +127,18 @@ fn update() {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Mode { Setup, Update, Remove }
+enum Mode { Setup, Update, Remove, Connect }
 fn mode() -> Option<Mode> {
     let a = std::env::args().nth(1).unwrap_or_default();
     let named = std::env::current_exe().ok().and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_lowercase().contains("setup"))).unwrap_or(false);
-    match a.as_str() { "--update" => Some(Mode::Update), "--uninstall" => Some(Mode::Remove), "--setup" => Some(Mode::Setup), _ if named => Some(Mode::Setup), _ => None }
+    match a.as_str() { "--update" => Some(Mode::Update), "--uninstall" => Some(Mode::Remove), "--setup" => Some(Mode::Setup), "--connect" => Some(Mode::Connect), _ if named => Some(Mode::Setup), _ => None }
 }
 /// Handles the setup duties of this exe. Returns false when it should run as the panel.
 pub fn run() -> bool {
     match mode() {
         None => return false,
         Some(Mode::Update) => update(),
-        Some(m) => { let _ = window(m == Mode::Remove); }
+        Some(m) => { let _ = window(match m { Mode::Remove => Page::Remove, Mode::Connect => Page::Claude, _ => Page::Welcome }); }
     }
     true
 }
@@ -159,14 +164,16 @@ static PAGE: AtomicUsize = AtomicUsize::new(0);
 #[derive(PartialEq)]
 enum Look { Button, Main, Switch, Card, Close }
 struct Item { id: Id, q: R, icon: &'static str, label: &'static str, look: Look, on: bool, live: bool }
-struct Wizard { page: Page, fade: f32, pick: Picks, busy: bool, error: String, hover: Vec<(Id, f32, f32)>, hot: Option<Id>, held: Option<Id>, focus: Option<Id> }
+/// `alone` is the account page by itself; `get` means Install was told to fetch Claude Code too.
+struct Wizard { page: Page, fade: f32, pick: Picks, busy: bool, alone: bool, get: bool, error: String, hover: Vec<(Id, f32, f32)>, hot: Option<Id>, held: Option<Id>, focus: Option<Id> }
 
 impl Wizard {
-    fn new(remove: bool) -> Self {
+    fn new(page: Page) -> Self {
+        PAGE.store((page == Page::Claude) as usize, Relaxed);
         // Reinstalling starts from what is set up now.
         let (had, st) = (target().is_file(), Settings::load());
         let pick = Picks { mini: st.mini, startup: !had || settings::autostart(), auto: st.auto_update, desk: had && desktop().is_some_and(|d| d.is_file()) };
-        Wizard { page: if remove { Page::Remove } else { Page::Welcome }, fade: 0.0, pick, busy: false, error: String::new(), hover: vec![], hot: None, held: None, focus: None }
+        Wizard { page, fade: 0.0, pick, busy: false, alone: page == Page::Claude, get: false, error: String::new(), hover: vec![], hot: None, held: None, focus: None }
     }
 
     fn items(&self) -> Vec<Item> {
@@ -189,10 +196,10 @@ impl Wizard {
                 add(Id::Back, back, "\u{E72B}", "Back", Look::Button, false, free);
             }
             Page::Claude => {
-                let at = |y: f32| r(L + CW - 116.0, y, 104.0, 34.0);
-                if matches!(k.found, Some(Found::Missing | Found::Old)) { add(Id::GetClaude, at(158.0), "\u{E896}", if k.getting { "Installing" } else if k.found == Some(Found::Old) { "Update" } else { "Install" }, Look::Button, false, !k.getting) }
-                if matches!(k.found, Some(Found::At(_))) && matches!(k.auth, Some(Auth::Out | Auth::NoPlan)) { add(Id::SignIn, at(226.0), "\u{E77B}", if k.signing { "Waiting" } else { "Sign in" }, Look::Button, false, !k.signing) }
-                add(Id::Next, next, "\u{E72A}", if k.auth == Some(Auth::In) { "Continue" } else { "Skip for now" }, Look::Main, false, !k.getting);
+                let at = r(L + CW - 116.0, 138.0, 104.0, 34.0);
+                if matches!(k.found, Some(Found::Missing | Found::Old)) && !k.getting { add(Id::GetClaude, at, "\u{E896}", if k.failed { "Try again" } else { "Download" }, Look::Button, false, true) }
+                if matches!(k.found, Some(Found::At(_))) && matches!(k.auth, Some(Auth::Out | Auth::NoPlan)) { add(Id::SignIn, at, "\u{E77B}", if k.signing { "Waiting" } else { "Sign in" }, Look::Button, false, !k.signing) }
+                add(Id::Next, next, "\u{E72A}", if self.alone { "Close" } else if k.auth == Some(Auth::In) { "Continue" } else { "Skip for now" }, Look::Main, false, !k.getting);
             }
             Page::Done => add(Id::Next, next, "\u{E8A7}", "Open the panel", Look::Main, false, true),
             Page::Remove => {
@@ -221,21 +228,22 @@ impl Wizard {
                 Page::Options | Page::Remove => {
                     self.busy = true;
                     self.error.clear();
+                    self.get = self.page == Page::Options && matches!(LINK.lock().unwrap().found, Some(Found::Missing | Found::Old));
                     let (remove, pick) = (self.page == Page::Remove, self.pick);
                     std::thread::spawn(move || { let r = if remove { uninstall() } else { install(Some(pick)) }; LINK.lock().unwrap().installed = Some(r) });
                 }
-                Page::Claude => self.go(Page::Done),
+                Page::Claude => if self.alone { return true } else { self.go(Page::Done) },
                 Page::Done => { launch(); return true }
                 Page::Removed => return true,
             },
             Id::GetClaude => {
                 let mut k = LINK.lock().unwrap();
                 (k.getting, k.failed) = (true, false);
-                std::thread::spawn(|| { let ok = claude::install(); let mut k = LINK.lock().unwrap(); (k.getting, k.failed) = (false, !ok); k.found = None });
+                std::thread::spawn(|| { let ok = claude::install(); let mut k = LINK.lock().unwrap(); (k.getting, k.failed) = (false, !ok); k.found = None; drop(k); tell_app() });
             }
             Id::SignIn => if let Some(Found::At(p)) = { let f = LINK.lock().unwrap().found.clone(); f } {
                 LINK.lock().unwrap().signing = true;
-                std::thread::spawn(move || { if let Ok(mut c) = claude::sign_in(&p) { let _ = c.wait(); } LINK.lock().unwrap().signing = false });
+                std::thread::spawn(move || { if let Ok(mut c) = claude::sign_in(&p) { let _ = c.wait(); } { let mut k = LINK.lock().unwrap(); k.signing = false; k.auth = None } tell_app() });
             },
         }
         false
@@ -248,7 +256,9 @@ impl Wizard {
         if let Some(d) = done {
             self.busy = false;
             m = true;
-            match d { Ok(()) => self.go(if self.page == Page::Remove { Page::Removed } else { Page::Claude }), Err(e) => self.error = e }
+            match d { Ok(()) if self.page == Page::Remove => self.go(Page::Removed),
+                Ok(()) => { self.go(Page::Claude); if std::mem::take(&mut self.get) { self.press(Id::GetClaude); } }
+                Err(e) => self.error = e }
         }
         for i in self.items() {
             let on = i.on as u8 as f32;
@@ -266,7 +276,7 @@ impl Wizard {
             c.sheet(r(0.0, 0.0, W, H), 1.0);
             c.logo(L + 9.0, 29.0, 9.5, 1.0);
             c.text(NAME, Font::Value, r(L + 27.0, 18.0, 220.0, 22.0), Align::L, p.text, 1.0);
-            if !matches!(self.page, Page::Remove | Page::Removed) {
+            if !self.alone && !matches!(self.page, Page::Remove | Page::Removed) {
                 let w = (CW - 18.0) / 4.0;
                 for i in 0..4 { let at = i <= self.page as usize; c.fill(r(L + i as f32 * (w + 6.0), 56.0, w, 2.0), 1.0, if at { p.accent } else { p.line }, if at { 1.0 } else { 0.14 }) }
             }
@@ -276,41 +286,35 @@ impl Wizard {
                 match self.page {
                     Page::Welcome => {
                         head("Your Claude limits, in view");
-                        lines(130.0, p.text, "Keeps your 5-hour and weekly limits, live token use and\na clock in a corner of your screen.");
-                        lines(188.0, p.dim, "You need a paid Claude plan. If you don't have Claude Code\nyet, this setup can install it for you.");
-                        lines(246.0, p.dim, "It installs just for you, with no admin password.");
+                        lines(130.0, p.text, "Keeps your 5-hour and weekly limits in a corner of your\nscreen, wherever you use Claude: the web, the desktop app,\nyour phone or Claude Code.");
+                        lines(208.0, p.dim, "You sign in once. You need a paid Claude plan: limits\ncan't be read on a free one.");
+                        lines(266.0, p.dim, "It installs just for you, with no admin password.");
                     }
-                    Page::Options => head("Choose your setup"),
+                    Page::Options => {
+                        head("Choose your setup");
+                        let need = matches!(LINK.lock().unwrap().found, Some(Found::Missing | Found::Old));
+                        if need && self.error.is_empty() { c.text("Install also downloads Claude Code (about 330 MB) to read your limits.", Font::Small, r(L, H - 88.0, CW, 16.0), Align::L, p.dim, 1.0) }
+                    }
                     Page::Claude => {
-                        head("Connect Claude");
+                        head("Your Claude account");
                         let k = LINK.lock().unwrap();
-                        let card = |y: f32, name: &str, msg: &str, ok: Option<bool>| {
-                            c.cut(r(L, y, CW, 58.0), 8.0, Some((p.line, 0.04)), Some((p.line, 0.14)));
-                            let col = match ok { Some(true) => p.accent, Some(false) => p.warn, None => p.dim };
-                            c.text(match ok { Some(true) => "\u{E73E}", Some(false) => "\u{E7BA}", None => "\u{E895}" }, Font::Icon, r(L + 12.0, y + 19.0, 20.0, 20.0), Align::C, col, 1.0);
-                            c.text(name, Font::Value, r(L + 44.0, y + 10.0, 200.0, 18.0), Align::L, p.text, 1.0);
-                            c.text(msg, Font::Small, r(L + 44.0, y + 30.0, if ok == Some(true) { CW - 56.0 } else { CW - 166.0 }, 16.0), Align::L, p.dim, 1.0);
+                        let (msg, ok) = match (&k.found, k.auth) {
+                            _ if k.getting => ("Getting ready, this takes a few minutes", None),
+                            _ if k.failed => ("The download didn't finish", Some(false)),
+                            (Some(Found::Missing | Found::Old), _) => ("Needs a 330 MB download first", Some(false)),
+                            (Some(Found::At(_)), Some(Auth::In)) => ("Connected", Some(true)),
+                            _ if k.signing => ("Finish in your browser", None),
+                            (Some(Found::At(_)), Some(Auth::Out)) => ("Not signed in", Some(false)),
+                            (Some(Found::At(_)), Some(Auth::NoPlan)) => ("No paid plan on this account", Some(false)),
+                            _ => ("Checking", None),
                         };
-                        let there = format!("Found in {}", k.homes);
-                        let (msg, ok) = match &k.found {
-                            _ if k.getting => ("Downloading, a few minutes", None),
-                            _ if k.failed => ("Couldn't install, try again", Some(false)),
-                            None => ("Looking on this PC", None),
-                            Some(Found::Missing) => ("Not found in any editor or terminal", Some(false)),
-                            Some(Found::Old) => ("Needs a newer version", Some(false)),
-                            Some(Found::At(_)) => (there.as_str(), Some(true)),
-                        };
-                        card(146.0, "Claude Code", msg, ok);
-                        let (msg, ok) = match (ok, k.auth) {
-                            (Some(true), Some(Auth::In)) => ("Signed in", Some(true)),
-                            (Some(true), _) if k.signing => ("Finish in your browser", None),
-                            (Some(true), Some(Auth::Out)) => ("Not signed in", Some(false)),
-                            (Some(true), Some(Auth::NoPlan)) => ("No Claude plan on this login", Some(false)),
-                            (Some(true), _) => ("Checking", None),
-                            _ => ("Needs Claude Code first", None),
-                        };
-                        card(214.0, "Your account", msg, ok);
-                        lines(288.0, p.dim, "You sign in on Anthropic's own page. This app never sees\nyour password or login.");
+                        c.cut(r(L, 126.0, CW, 58.0), 8.0, Some((p.line, 0.04)), Some((p.line, 0.14)));
+                        let (icon, col) = match ok { Some(true) => ("\u{E73E}", p.accent), Some(false) => ("\u{E7BA}", p.warn), None => ("\u{E895}", p.dim) };
+                        c.text(icon, Font::Icon, r(L + 12.0, 145.0, 20.0, 20.0), Align::C, col, 1.0);
+                        c.text("Claude", Font::Value, r(L + 44.0, 136.0, 200.0, 18.0), Align::L, p.text, 1.0);
+                        c.text(msg, Font::Small, r(L + 44.0, 156.0, if ok == Some(false) { CW - 166.0 } else { CW - 56.0 }, 16.0), Align::L, p.dim, 1.0);
+                        lines(204.0, p.text, "Counts your use everywhere: the web, the desktop app,\nyour phone and Claude Code.");
+                        lines(256.0, p.dim, "You sign in on Anthropic's own page, so this app never\nsees your password. It reads your limits through Claude\nCode in the background. You never have to open it.");
                     }
                     Page::Done => {
                         head("You're all set");
@@ -396,11 +400,13 @@ fn fit(h: HWND, dpi: f32) -> f32 {
     }
 }
 
-fn window(remove: bool) -> Result<()> {
+fn window(page: Page) -> Result<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let inst: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = w!("ClaudeUsageSetup");
+        // The menu button brings an open account window forward instead of adding another.
+        if page == Page::Claude { if let Ok(h) = FindWindowW(class, None) { let _ = ShowWindow(h, SW_RESTORE); let _ = SetForegroundWindow(h); return Ok(()) } }
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: inst, lpszClassName: class, hCursor: LoadCursorW(None, IDC_ARROW)?, hIcon: LoadIconW(Some(inst), PCWSTR(1 as _)).unwrap_or_default(), ..Default::default() });
         let h = CreateWindowExW(WS_EX_LAYERED | WS_EX_APPWINDOW, class, &HSTRING::from(format!("{NAME} setup")), WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX, 0, 0, 1, 1, None, None, Some(inst), None)?;
         let mut scale = fit(h, GetDpiForWindow(h) as f32 / 96.0);
@@ -411,9 +417,11 @@ fn window(remove: bool) -> Result<()> {
             let s = size(scale);
             ((a.left + a.right - s.0) / 2, (a.top + a.bottom - s.1) / 2)
         };
-        if !remove {
+        if page != Page::Remove {
             std::thread::spawn(|| loop {
-                if PAGE.load(Relaxed) == 1 && !LINK.lock().unwrap().getting {
+                // Looks once at the start, to say what Install will download, then keeps up on the account page.
+                let look = { let k = LINK.lock().unwrap(); !k.getting && (PAGE.load(Relaxed) == 1 || k.found.is_none()) };
+                if look {
                     let f = claude::find();
                     let a = if let Found::At(p) = &f { Some(claude::auth(p)) } else { None };
                     let homes = claude::homes();
@@ -427,7 +435,7 @@ fn window(remove: bool) -> Result<()> {
         }
         let g = Gfx::new()?;
         let mut s = Surface::new(&g)?;
-        let mut w = Wizard::new(remove);
+        let mut w = Wizard::new(page);
         let pal = Palette::of(&Settings::default());
         let (start, mut last) = (Instant::now(), Instant::now());
         let mut drag: Option<(i32, i32)> = None;
@@ -496,7 +504,7 @@ mod tests {
         let dir = std::env::var("PREVIEW").unwrap();
         let g = Gfx::new().unwrap();
         let mut s = Surface::new(&g).unwrap();
-        let mut w = Wizard::new(false);
+        let mut w = Wizard::new(Page::Welcome);
         let k = 1.5;
         let mut shot = |w: &mut Wizard, n: &str| {
             for _ in 0..200 { w.tick(0.05); }
@@ -504,11 +512,13 @@ mod tests {
             s.dump(&format!("{dir}/wiz-{n}"));
         };
         shot(&mut w, "0");
-        w.page = Page::Options; shot(&mut w, "1");
+        w.page = Page::Options;
+        LINK.lock().unwrap().found = Some(Found::Missing); shot(&mut w, "1");
         w.page = Page::Claude;
         (LINK.lock().unwrap().found) = Some(Found::Missing); shot(&mut w, "2a");
         { let mut l = LINK.lock().unwrap(); l.found = Some(Found::At("x".into())); l.homes = "VS Code, Cursor and the terminal".into(); l.auth = Some(Auth::Out); } shot(&mut w, "2b");
         LINK.lock().unwrap().auth = Some(Auth::In); shot(&mut w, "2c");
+        w.alone = true; shot(&mut w, "2d"); w.alone = false;
         w.page = Page::Done; shot(&mut w, "3");
         w.page = Page::Remove; shot(&mut w, "4");
         w.page = Page::Options; w.error = "Could not write the app: access is denied".into(); shot(&mut w, "5");
@@ -516,13 +526,13 @@ mod tests {
     /// An idle setup window must settle, or it redraws all the time.
     #[test]
     fn settles_when_idle() {
-        let mut w = Wizard::new(false);
+        let mut w = Wizard::new(Page::Welcome);
         for _ in 0..600 { w.tick(0.016); }
         assert!(!w.tick(0.016));
     }
     #[test]
     fn pages_lead_to_the_end_and_controls_do_not_overlap() {
-        let mut w = Wizard::new(false);
+        let mut w = Wizard::new(Page::Welcome);
         let clear = |w: &Wizard| { let v = w.items(); for (i, a) in v.iter().enumerate() { for b in &v[i + 1..] { let (a, b) = (a.q, b.q); assert!(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y) } } };
         clear(&w);
         assert!(!w.press(Id::Next) && w.page == Page::Options);

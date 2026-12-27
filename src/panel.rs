@@ -29,9 +29,9 @@ pub const W: f32 = 380.0;
 const IN: f32 = 20.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Id { Tab, Preset, Width, Menu, Left, Round, ResetAt, Warn, Crit, Notify, Period, Line, Range, Breakdown, Models, Sort, Active, Theme, Gauges, Motion, Corner, Size, Glass, Glow, Gap, Rows, Name, Clock, Seconds, H24, Flow, Sessions, Topmost, Through, Cached, Startup, Full, Accent(usize), Close, Refresh, Hide, Reset, ResetSize, Update, Auto, Style, Sweep, Quit }
+pub enum Id { Tab, Preset, Width, Menu, Left, Round, ResetAt, Warn, Crit, Notify, Period, Line, Range, Breakdown, Models, Sort, Active, Theme, Gauges, Motion, Corner, Size, Glass, Glow, Gap, Rows, Name, Clock, Seconds, H24, Flow, Sessions, Topmost, Through, Cached, Startup, Full, Accent(usize), Close, Refresh, Hide, Reset, ResetSize, Update, Auto, Style, Sweep, Activity, Connect, Quit }
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Act { None, Changed, Close, Refresh, Hide, Update, Quit }
+pub enum Act { None, Changed, Close, Refresh, Hide, Update, Connect, Quit }
 
 enum Kind { Note, Tabs, Swatch, Choice(&'static [&'static str]), Slider(f32, f32), Toggle, Button, Close }
 /// Which tab an item is on; `ALL` items are always there and `FOOT` ones sit at the bottom.
@@ -89,19 +89,20 @@ impl Panel {
                     switches = &[(Id::Notify, "Limit alerts"), (Id::Name, "Account name")];
                 }
                 3 => {
+                    row(&mut y, Id::Activity, "Activity from", Kind::Choice(&["Auto", "All devices", "This PC"]));
                     row(&mut y, Id::Period, "Count from", Kind::Choice(&["5-hour window", "Midnight"]));
                     row(&mut y, Id::Line, "Chart", Kind::Choice(&["Bars", "Line"]));
                     row(&mut y, Id::Range, "Chart covers", Kind::Choice(&["30 min", "1 hour", "5 hours"]));
                     row(&mut y, Id::Sort, "Session order", Kind::Choice(&["Recent", "Most tokens"]));
                     row(&mut y, Id::Rows, "Sessions listed", Kind::Slider(1.0, 12.0));
-                    switches = &[(Id::Flow, "Token flow"), (Id::Breakdown, "Breakdown"), (Id::Models, "Models"), (Id::Sessions, "Sessions"), (Id::Active, "Active only"), (Id::Cached, "Count cache")];
+                    switches = &[(Id::Flow, "Activity"), (Id::Breakdown, "Breakdown"), (Id::Models, "Models"), (Id::Sessions, "Sessions"), (Id::Active, "Active only"), (Id::Cached, "Count cache")];
                 }
                 _ => switches = &[(Id::Clock, "Clock"), (Id::Topmost, "Always on top"), (Id::Seconds, "Seconds"), (Id::Through, "Click-through"), (Id::H24, "24-hour clock"), (Id::Startup, "Start with PC"), (Id::Full, "Hide in fullscreen"), (Id::Auto, "Auto-update")],
             }
             if y > TOP && !switches.is_empty() { y += 6.0 }
             for (i, (id, l)) in switches.iter().enumerate() { add(tab, *id, l, Kind::Toggle, r(IN + (i % 2) as f32 * (half + 24.0), y + (i / 2) as f32 * 31.0, half, 30.0)) }
             y += switches.len().div_ceil(2) as f32 * 31.0;
-            let reset = match tab { 1 => Some((Id::ResetSize, "Reset size")), 4 => Some((Id::Reset, "Reset all settings")), _ => None };
+            let reset = match tab { 1 => Some((Id::ResetSize, "Reset size")), 2 => Some((Id::Connect, "Claude account")), 4 => Some((Id::Reset, "Reset all settings")), _ => None };
             if let Some((id, l)) = reset {
                 let w = if tab == 4 { half + 7.0 } else { full };
                 add(tab, id, l, Kind::Button, r(IN + full - w, y + 10.0, w, 34.0));
@@ -133,7 +134,7 @@ impl Panel {
             Id::Size => s.scale, Id::Glass => s.glass, Id::Glow => s.glow, Id::Gap => s.gap, Id::Rows => s.max_sessions,
             Id::Tab => self.tab as f32, Id::Width => s.width, Id::Menu => s.menu_scale, Id::Left => b(s.left), Id::Round => b(s.round_up), Id::ResetAt => b(s.reset_time),
             Id::Preset => (0..4).min_by(|a, b| (PRESETS[*a] - s.scale).abs().total_cmp(&(PRESETS[*b] - s.scale).abs())).unwrap() as f32,
-            Id::Warn => s.warn, Id::Crit => s.crit, Id::Notify => b(s.notify), Id::Period => s.period as f32, Id::Line => b(s.line), Id::Range => s.range as f32,
+            Id::Warn => s.warn, Id::Crit => s.crit, Id::Notify => b(s.notify), Id::Period => s.period as f32, Id::Line => b(s.line), Id::Range => s.range as f32, Id::Activity => s.activity as f32,
             Id::Breakdown => b(s.breakdown), Id::Models => b(s.models), Id::Sort => b(s.by_size), Id::Active => b(s.active_only),
             Id::Name => b(s.name), Id::Clock => b(s.clock), Id::Seconds => b(s.seconds), Id::H24 => b(s.h24), Id::Flow => b(s.flow), Id::Sessions => b(s.sessions),
             Id::Topmost => b(s.topmost), Id::Through => b(s.click_through), Id::Cached => b(s.cache_reads),
@@ -149,7 +150,7 @@ impl Panel {
             Id::Left => s.left = on, Id::Round => s.round_up = on, Id::ResetAt => s.reset_time = on, Id::Notify => s.notify = on,
             Id::Warn => { s.warn = v.round(); s.crit = s.crit.max(s.warn) }
             Id::Crit => { s.crit = v.round(); s.warn = s.warn.min(s.crit) }
-            Id::Period => s.period = v as usize, Id::Line => s.line = on, Id::Range => s.range = v as usize, Id::Breakdown => s.breakdown = on,
+            Id::Period => s.period = v as usize, Id::Line => s.line = on, Id::Range => s.range = v as usize, Id::Activity => s.activity = v as usize, Id::Breakdown => s.breakdown = on,
             Id::Models => s.models = on, Id::Sort => s.by_size = on, Id::Active => s.active_only = on,
             Id::Size => s.scale = (v * 20.0).round() / 20.0, Id::Glass => s.glass = v, Id::Glow => s.glow = v, Id::Gap => s.gap = v.round(), Id::Rows => s.max_sessions = v.round(),
             Id::Name => s.name = on, Id::Clock => s.clock = on, Id::Seconds => s.seconds = on, Id::H24 => s.h24 = on, Id::Flow => s.flow = on, Id::Sessions => s.sessions = on,
@@ -211,7 +212,7 @@ impl Panel {
     fn press(&mut self, s: &mut Settings, i: usize) -> Act {
         let id = self.items[i].id;
         match id {
-            Id::Close => return Act::Close, Id::Refresh => return Act::Refresh, Id::Hide => return Act::Hide, Id::Update => return Act::Update, Id::Quit => return Act::Quit,
+            Id::Close => return Act::Close, Id::Refresh => return Act::Refresh, Id::Hide => return Act::Hide, Id::Update => return Act::Update, Id::Connect => return Act::Connect, Id::Quit => return Act::Quit,
             // Back to how a new install looks, on whichever monitor it is on now.
             Id::Reset => *s = Settings { monitor: s.monitor, ..Default::default() },
             Id::ResetSize => { let d = Settings::default(); (s.scale, s.width, s.menu_scale) = (d.scale, d.width, d.menu_scale) }
@@ -360,7 +361,7 @@ impl Panel {
                         let hidden = it.id == Id::Hide && self.hud_hidden;
                         let news = (it.id == Id::Update).then(update::state);
                         let get;
-                        let (icon, name) = match it.id { Id::Refresh => ("\u{E72C}", it.label), Id::Hide if hidden => ("\u{E7B3}", "Show"), Id::Hide => ("\u{ED1A}", it.label), Id::Reset | Id::ResetSize => ("\u{E7A7}", it.label),
+                        let (icon, name) = match it.id { Id::Refresh => ("\u{E72C}", it.label), Id::Connect => ("\u{E77B}", it.label), Id::Hide if hidden => ("\u{E7B3}", "Show"), Id::Hide => ("\u{ED1A}", it.label), Id::Reset | Id::ResetSize => ("\u{E7A7}", it.label),
                             Id::Update => match &news {
                                 Some(update::State::Checking) => ("\u{E895}", "Checking"),
                                 Some(update::State::Current) => ("\u{E73E}", "Up to date"),

@@ -43,6 +43,8 @@ pub struct Settings {
     /// 0 since the 5-hour window began, 1 since midnight
     pub period: usize,
     pub line: bool,
+    /// What the activity chart follows: 0 decides by itself, 1 the limits (every device), 2 tokens on this PC
+    pub activity: usize,
     /// Index into `logs::STEPS`
     pub range: usize,
     pub breakdown: bool,
@@ -61,7 +63,7 @@ impl Default for Settings {
         Settings {
             accent: 0, ivory: false, bars: true, mini: false, auto_update: true, motion: 0, scale: 1.0, glass: 0.92, glow: 0.7, sweep: true, corner: 1, gap: 14.0,
             monitor: (0, 0), name: true, clock: true, seconds: true, h24: false, flow: true, sessions: true, width: 316.0, menu_scale: 1.0, left: false, round_up: false, reset_time: false, warn: 75.0, crit: 90.0, notify: false,
-            period: 0, line: false, range: 0, breakdown: false, models: false, by_size: false, active_only: false, max_sessions: 4.0,
+            period: 0, line: false, activity: 0, range: 0, breakdown: false, models: false, by_size: false, active_only: false, max_sessions: 4.0,
             cache_reads: false, topmost: true, click_through: false, hide_fullscreen: false,
         }
     }
@@ -80,6 +82,7 @@ impl Settings {
         s.crit = s.crit.clamp(s.warn, 100.0);
         s.period = s.period.min(1);
         s.range = s.range.min(2);
+        s.activity = s.activity.min(2);
         s.glass = s.glass.clamp(0.2, 1.0);
         s.glow = s.glow.clamp(0.0, 1.0);
         s.gap = s.gap.clamp(0.0, 80.0);

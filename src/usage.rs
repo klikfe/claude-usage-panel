@@ -8,6 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 #[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub enum Status { #[default] Loading, Ok, NoClaude, Old, SignedOut, NoPlan, Busy, Offline }
 
+impl Status {
+    /// Problems only the user can fix.
+    pub fn needs_user(self) -> bool { matches!(self, Status::NoClaude | Status::Old | Status::SignedOut | Status::NoPlan) }
+}
+
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
 pub struct Limit { pub label: String, pub pct: f32, pub resets: Option<i64> }
 
@@ -30,12 +35,41 @@ pub struct Usage {
     /// Weekly percent gained per 5-hour percent, learned from readings.
     #[serde(default)]
     pub ratio: f32,
+    /// The 5-hour percentage at each reading of the last hours. It counts use on every device.
+    #[serde(default)]
+    pub seen: Vec<(i64, f32)>,
 }
 
 fn cache() -> std::path::PathBuf { crate::settings::folder().join("usage.json") }
 impl Usage {
     /// The last reading (percentages and reset times only, never the sign-in).
     pub fn load() -> Self { std::fs::read(cache()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
+    fn note(&mut self) {
+        let new = (self.fetched, self.five.pct);
+        // While nothing changes, only the end of the flat stretch moves.
+        if let [.., a, b] = &mut self.seen[..] { if a.1 == new.1 && b.1 == new.1 { b.0 = new.0; return } }
+        self.seen.push(new);
+        self.seen.retain(|s| s.0 > new.0 - 6 * 3_600_000);
+    }
+    /// Whether the last reading found new use, on any device.
+    pub fn moved(&self) -> bool { matches!(self.seen[..], [.., a, b] if a.1 != b.1) }
+    /// Percent of the 5-hour limit used in each `step` ms, the newest last. Use between two readings is spread evenly.
+    pub fn gains<const N: usize>(&self, now: i64, step: i64) -> [f32; N] {
+        let mut v = [0.0; N];
+        // Until the next reading is due, the chart ends at the last one instead of showing a false gap.
+        let end = if now - self.fetched < 400_000 { self.fetched } else { now };
+        for w in self.seen.windows(2) {
+            let ((t0, a), (t1, b)) = (w[0], w[1]);
+            let gain = gained(a, b);
+            if gain <= 0.0 || t1 <= t0 { continue }
+            for (i, v) in v.iter_mut().enumerate() {
+                let to = end - (N - 1 - i) as i64 * step;
+                let part = (t1.min(to) - t0.max(to - step)).max(0);
+                *v += gain * part as f32 / (t1 - t0) as f32;
+            }
+        }
+        v
+    }
     /// Takes the account name, and Claude Code's own latest limit reading when it is newer than ours,
     /// from Claude Code's profile file. Returns true when there is a newer reading.
     pub fn read_profile(&mut self) -> bool {
@@ -63,8 +97,12 @@ impl Usage {
             self.plan = ch.next().map(|f| f.to_uppercase().chain(ch).collect()).unwrap_or_default();
         }
         let Some(r) = p.cached_usage_utilization else { return false };
+        let last = (self.fetched, self.five.pct);
         if r.fetched_at_ms <= self.fetched || r.account_uuid != a.account_uuid || !apply(&r.utilization, self) { return false }
+        // A copy from an older version has one reading and no history yet.
+        if self.seen.is_empty() && self.fetched > 0 { self.seen.push(last) }
         self.fetched = r.fetched_at_ms;
+        self.note();
         if now_ms() - self.fetched < 600_000 { self.status = Status::Ok }
         true
     }
@@ -73,6 +111,9 @@ impl Usage {
         let _ = std::fs::write(cache(), serde_json::to_vec(self).unwrap());
     }
 }
+
+/// Percent used between two readings; a lower second one means a new window began.
+pub fn gained(a: f32, b: f32) -> f32 { if b >= a { b - a } else { b } }
 
 fn limit(v: &Value, label: &str) -> Limit {
     let pct = ["utilization_precise", "percent_precise", "utilization", "percent"].iter().find_map(|k| v[*k].as_f64());
@@ -129,6 +170,17 @@ pub fn poll(u: &mut Usage) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn history_shows_use_from_any_device() {
+        let mut u = Usage::default();
+        for (min, pct) in [(0, 10.0), (2, 10.0), (4, 10.0), (6, 14.0), (8, 1.0)] { u.fetched = min * 60_000; u.five.pct = pct; u.note() }
+        assert_eq!(u.seen, [(0, 10.0), (240_000, 10.0), (360_000, 14.0), (480_000, 1.0)]);
+        assert!(u.moved());
+        assert_eq!(u.gains::<5>(480_000, 60_000), [0.0, 2.0, 2.0, 0.5, 0.5]);
+        assert_eq!(u.gains::<1>(480_000, 3_600_000), [5.0]);
+        u.fetched += 60_000; u.note();
+        assert!(!u.moved());
+    }
     #[test]
     fn reads_limits() {
         let mut u = Usage::default();

@@ -1,6 +1,6 @@
 //! The pinned panel.
 use crate::gfx::*;
-use crate::logs::{Snapshot, Tokens, BINS};
+use crate::logs::{Snapshot, Tokens, BINS, STEPS};
 use crate::settings::Settings;
 use crate::usage::{Limit, Status, Usage};
 use crate::util::*;
@@ -14,7 +14,7 @@ const IN: f32 = 18.0;
 struct Row { s: crate::logs::Session, y: f32, vis: f32, shown: f64, flash: f32, delta: u64, here: bool }
 
 #[derive(Default)]
-struct Vis { name: f32, clock: f32, bars: f32, flow: f32, sessions: f32, secs: f32, extra: f32, left: f32, line: f32, breakdown: f32, models: f32, mini: f32 }
+struct Vis { name: f32, clock: f32, bars: f32, flow: f32, sessions: f32, secs: f32, extra: f32, left: f32, line: f32, breakdown: f32, models: f32, mini: f32, all: f32, away: f32 }
 
 /// One model's share of the tokens.
 struct Share { name: String, vis: f32, part: f32, shown: f64, here: bool }
@@ -36,6 +36,10 @@ pub struct Hud {
     total: f64,
     split: [f64; 4],
     rate: f64,
+    /// Percent of the 5-hour limit used in the last hour.
+    hour: f32,
+    /// Percent of the 5-hour limit used elsewhere in this window.
+    away: f32,
     busy: f32,
     counted: (bool, usize),
     /// The last reading moved forward by the tokens used since: 5-hour, weekly.
@@ -62,16 +66,19 @@ pub fn percent(pct: f32, up: bool) -> String { text(step(pct, up), up) }
 
 impl Hud {
     pub fn new() -> Self {
-        Hud { usage: Usage::default(), logs: Snapshot::default(), rows: vec![], vis: Vis::default(), five: 0.0, week: 0.0, shares: vec![], extra: vec![], bins: [0.0; BINS], peak: 1.0, total: 0.0, split: [0.0; 4], rate: 0.0, busy: 0.0, counted: (false, 0), now: (0.0, 0.0), rate_of: 0.0, primed: false, round_up: false, width: 316.0, height: 200.0 }
+        Hud { usage: Usage::default(), logs: Snapshot::default(), rows: vec![], vis: Vis::default(), five: 0.0, week: 0.0, shares: vec![], extra: vec![], bins: [0.0; BINS], peak: 1.0, total: 0.0, split: [0.0; 4], rate: 0.0, hour: 0.0, away: 0.0, busy: 0.0, counted: (false, 0), now: (0.0, 0.0), rate_of: 0.0, primed: false, round_up: false, width: 316.0, height: 200.0 }
     }
 
     /// Advances every animation. Returns (whole panel moving, only the live token area moving).
     pub fn tick(&mut self, st: &Settings, dt: f32) -> (bool, bool) {
         let mut m = std::mem::replace(&mut self.round_up, st.round_up) != st.round_up;
         let b = |x: bool| x as u8 as f32;
+        // Someone who does not use Claude Code here has no tokens or sessions to show, only the limits' own movement.
+        let local = !self.logs.quiet || st.activity == 2;
+        let everywhere = st.activity == 1 || !local;
         let v = &mut self.vis;
-        for (a, on) in [(&mut v.name, st.name && !self.usage.name.is_empty()), (&mut v.clock, st.clock), (&mut v.bars, st.bars), (&mut v.flow, st.flow), (&mut v.sessions, st.sessions), (&mut v.secs, st.seconds), (&mut v.extra, !self.usage.extra.is_empty()),
-            (&mut v.left, st.left), (&mut v.line, st.line), (&mut v.breakdown, st.breakdown), (&mut v.models, st.models), (&mut v.mini, st.mini)] {
+        for (a, on) in [(&mut v.name, st.name && !self.usage.name.is_empty()), (&mut v.clock, st.clock), (&mut v.bars, st.bars), (&mut v.flow, st.flow), (&mut v.sessions, st.sessions && local), (&mut v.secs, st.seconds), (&mut v.extra, !self.usage.extra.is_empty()),
+            (&mut v.left, st.left), (&mut v.line, st.line), (&mut v.breakdown, st.breakdown && local), (&mut v.models, st.models && local), (&mut v.mini, st.mini), (&mut v.all, everywhere), (&mut v.away, self.logs.away >= 0.05)] {
             if self.primed { m |= ease(a, b(on), 11.0, dt, 0.003) } else { *a = b(on) }
         }
         let wide = if st.mini { MINI } else { st.width };
@@ -134,9 +141,12 @@ impl Hud {
         self.shares.retain(|s| s.here || s.vis > 0.0);
         if !self.shares.is_sorted_by(|a, b| a.part >= b.part) { self.shares.sort_by(|a, b| b.part.total_cmp(&a.part)) }
 
-        let flow = self.logs.flow[st.range].map(|t| of(&t) as f32);
+        if self.logs.away >= 0.05 { m |= ease(&mut self.away, self.logs.away, 5.0, dt, 0.02) }
+        let now = now_ms();
+        let flow = if everywhere { self.usage.gains(now, STEPS[st.range] * 60_000) } else { self.logs.flow[st.range].map(|t| of(&t) as f32) };
+        if everywhere { m |= ease(&mut self.hour, self.usage.gains::<1>(now, 3_600_000)[0], 5.0, dt, 0.02) }
         m |= count(&mut self.rate, of(&self.logs.minute) as f64, dt);
-        let top = flow.iter().cloned().fold(1.0, f32::max);
+        let top = flow.iter().cloned().fold(if everywhere { 0.2 } else { 1.0 }, f32::max);
         m |= ease(&mut self.peak, top, 6.0, dt, top * 0.002);
         for (a, f) in self.bins.iter_mut().zip(flow) { m |= ease(a, f, 7.0, dt, top * 0.002) }
         m |= ease(&mut self.busy, b(self.logs.sessions.iter().any(|s| s.busy)), 3.0, dt, 0.01);
@@ -152,10 +162,11 @@ impl Hud {
     /// history gives the scale, so it fits any plan. Use on other devices only shows at the next reading.
     fn estimate(&mut self) {
         let u = &self.usage;
-        let (before, after) = self.logs.weight;
+        let ((before, after), (gained, stretches)) = (self.logs.weight, self.logs.gain);
         let ended = u.five.resets.is_some_and(|t| t <= now_ms());
-        if !ended && u.five.pct >= 3.0 && before > 0.0 { self.rate_of = u.five.pct as f64 / before }
-        let gain = (after * self.rate_of) as f32;
+        if !ended && gained >= 3.0 && before > 0.0 { self.rate_of = gained as f64 / before }
+        // With little to go on, use elsewhere may be mixed in, so the guess stays small.
+        let gain = ((after * self.rate_of) as f32).min(if stretches < 3 { 5.0 } else { f32::MAX });
         let ratio = if u.ratio > 0.0 { u.ratio } else { 0.13 };
         let top = |v: f32, read: f32| v.min(99.0).max(read);
         self.now = (top(if ended { gain } else { u.five.pct + gain }, if ended { 0.0 } else { u.five.pct }), top(u.week.pct + gain * ratio, u.week.pct));
@@ -196,7 +207,7 @@ impl Hud {
         let sessions = models + (12.0 + 30.0 * shares) * v.models * shares.min(1.0);
         let rows: f32 = self.rows.iter().map(|r| r.vis).sum::<f32>() * 40.0;
         let empty = (1.0 - self.rows.iter().map(|r| r.vis).fold(0.0, f32::max)) * 30.0;
-        let sh = (34.0 + rows + empty) * v.sessions;
+        let sh = (34.0 + rows + empty + 40.0 * v.away) * v.sessions;
         Tops { clock, gauges, extra, flow, parts, models, sessions, sh, end: sessions + sh + 12.0 }
     }
 
@@ -280,10 +291,8 @@ impl Hud {
         match u.status {
             Status::Loading => ("Connecting".into(), p.dim),
             Status::Ok => (format!("{} plan", u.plan), p.dim),
-            Status::SignedOut => ("Sign in to Claude Code".into(), p.warn),
-            Status::NoClaude => ("Install Claude Code".into(), p.warn),
-            Status::Old => ("Update Claude Code".into(), p.warn),
-            Status::NoPlan => ("No Claude plan found".into(), p.warn),
+            Status::SignedOut | Status::NoClaude | Status::Old => ("Open menu to connect".into(), p.warn),
+            Status::NoPlan => ("No paid plan found".into(), p.warn),
             // Say how old the numbers are, or when the next try is, rather than just that something is wrong.
             Status::Busy | Status::Offline if kept => (format!("Estimated, last read {}", local_time(u.fetched, st.h24)), p.dim),
             Status::Busy => (format!("Next check {}", local_time(u.not_before, st.h24)), p.warn),
@@ -391,8 +400,11 @@ impl Hud {
     fn flow(&self, c: &Canvas) {
         let p = c.pal;
         c.line(IN, 0.0, self.width - IN, 0.0, 1.0, p.line, 0.1);
-        c.text(&commas(self.rate as u64), Font::Big, r(IN, 9.0, 130.0, 30.0), Align::L, p.text, 1.0);
-        c.text("tokens in the last minute", Font::Small, r(IN, 38.0, 140.0, 16.0), Align::L, p.dim, 1.0);
+        let all = self.vis.all;
+        for (num, what, a) in [(commas(self.rate as u64), "tokens in the last minute", 1.0 - all), (format!("+{:.1}%", self.hour), "used in the last hour", all)] {
+            c.text(&num, Font::Big, r(IN, 9.0, 130.0, 30.0), Align::L, p.text, a);
+            c.text(what, Font::Small, r(IN, 38.0, 140.0, 16.0), Align::L, p.dim, a);
+        }
         let (x0, base, h) = (168.0, 53.0, 40.0);
         let step = (self.width - IN - x0) / BINS as f32;
         let at = |i: usize| {
@@ -448,6 +460,16 @@ impl Hud {
         c.text("Sessions", Font::Value, r(IN, 9.0, 120.0, 20.0), Align::L, p.text, 1.0);
         c.text(&format!("{} tokens {}", commas(self.total as u64), if st.period == 1 { "today" } else { "this window" }), Font::Small, r(self.width - IN - 200.0, 10.0, 200.0, 18.0), Align::R, p.dim, 1.0);
         if self.rows.is_empty() { c.text(if st.active_only { "No active sessions" } else { "No sessions yet" }, Font::Small, r(IN, 32.0, 240.0, 22.0), Align::L, p.dim, 1.0) }
+        // Claude shares no token counts or chats from the web or a phone, only what they add to the limit.
+        let a = self.vis.away;
+        if a > 0.0 {
+            c.with((1.0 - a) * 14.0, self.layout().sh / self.vis.sessions.max(0.01) - 40.0 * a, a, || {
+                c.dot(IN + 4.0, 13.0, 3.0, p.accent, 0.8);
+                c.text("Web, phone and others", Font::Body, r(IN + 16.0, 3.0, 190.0, 19.0), Align::L, p.text, 1.0);
+                c.text(&format!("+{:.1}%", self.away), Font::Value, r(self.width - IN - 70.0, 3.0, 70.0, 19.0), Align::R, p.text, 1.0);
+                c.text("Added to your 5-hour limit", Font::Small, r(IN + 16.0, 20.0, 200.0, 15.0), Align::L, p.dim, 1.0);
+            });
+        }
         for row in &self.rows {
             if c.skip(r(0.0, 34.0 + row.y * 40.0, self.width, 40.0)) { continue }
             let s = &row.s;
@@ -480,7 +502,7 @@ mod tests {
         let mut h = Hud::new();
         let limit = |pct, ms| Limit { pct, resets: Some(now_ms() + ms), ..Default::default() };
         h.usage = Usage { fetched: 1, five: limit(10.0, 3_600_000), week: limit(20.0, 9_000_000), ratio: 0.1, ..Default::default() };
-        h.logs.weight = (1000.0, 0.0);
+        (h.logs.weight, h.logs.gain) = ((1000.0, 0.0), (10.0, 4));
         h.estimate();
         assert!(h.now == (10.0, 20.0));
         h.logs.weight.1 = 2000.0; // twice as much again: 10% + 20%
@@ -489,10 +511,26 @@ mod tests {
         h.logs.weight.1 = 1e9; // a guess never claims the limit is reached
         h.estimate();
         assert_eq!(h.now, (99.0, 99.0));
+        h.logs.gain.1 = 1; // nor runs ahead when it cannot tell whose use it was
+        h.estimate();
+        assert!((h.now.0 - 15.0).abs() < 0.01);
         h.usage.five.resets = Some(1); // the window has ended, so it starts over
         h.logs.weight = (0.0, 500.0);
         h.estimate();
         assert!((h.now.0 - 5.0).abs() < 0.01);
+    }
+    #[test]
+    fn without_claude_code_it_shows_use_on_all_devices() {
+        let (mut h, mut st) = (Hud::new(), Settings::default());
+        h.usage = Usage { fetched: now_ms(), seen: vec![(now_ms() - 600_000, 4.0), (now_ms(), 6.5)], ..Default::default() };
+        let run = |h: &mut Hud, st: &Settings| { for _ in 0..300 { h.tick(st, 0.05); } (h.vis.all, h.vis.sessions, h.hour.round()) };
+        assert_eq!(run(&mut h, &st), (0.0, 1.0, 0.0));
+        h.logs.quiet = true;
+        assert_eq!(run(&mut h, &st), (1.0, 0.0, 3.0));
+        st.activity = 2;
+        assert_eq!(run(&mut h, &st).1, 1.0);
+        (st.activity, h.logs.quiet) = (1, false);
+        assert_eq!(run(&mut h, &st).0, 1.0);
     }
     #[test]
     fn percentages_precise_or_rounded_up() {
@@ -538,8 +576,9 @@ mod bench {
             let mut h = Hud::new();
             h.usage = Usage { status: Status::Ok, plan: "Pro".into(), name: "Account".into(), fetched: now_ms(), five: Limit { label: "5-hour".into(), pct: 41.7, resets: Some(now_ms() + 7_000_000) }, week: Limit { label: "Weekly".into(), pct: 78.0, resets: Some(now_ms() + 300_000_000) }, extra: vec![], ..Default::default() };
             h.logs.sessions = (0..2).map(|i| crate::logs::Session { key: i, name: "Session name".into(), project: "project".into(), model: "Opus 5.6".into(), busy: i == 0, used: [Tokens { input: 1200, write: 98000, read: 2400000, output: 24256 }; 2], ..Default::default() }).collect();
+            h.logs.away = 3.2;
             h.logs.models = vec![("Opus 5.6".into(), [Tokens { input: 900, ..Default::default() }; 2]), ("Haiku 5.5".into(), [Tokens { input: 200, ..Default::default() }; 2])];
-            h.logs.weight = (100.0, 2.0);
+            (h.logs.weight, h.logs.gain) = ((100.0, 2.0), (41.7, 4));
             for (i, b) in h.logs.flow[0].iter_mut().enumerate() { b.input = (i as u64 * 7919) % 1000 }
             let mut p = crate::panel::Panel::new();
             for _ in 0..200 { h.tick(&st, 0.05); p.tick(&st, true, 0.05); }
@@ -556,6 +595,21 @@ mod bench {
                 b.dump(&format!("{dir}/{n}-tab{tab}"));
             }
             a.dump(&format!("{dir}/{n}-hud"));
+            // The same account used only on the web and phone.
+            h.logs = Snapshot { quiet: true, ..Default::default() };
+            h.usage.seen = [(29, 33.0), (24, 33.4), (20, 33.4), (16, 36.0), (12, 38.5), (8, 39.0), (4, 39.0), (0, 41.7)].map(|(m, p)| (h.usage.fetched - m * 60_000, p)).to_vec();
+            for _ in 0..200 { h.tick(&st, 0.05); }
+            let _ = a.frame(Default::default(), &g, pal, st.glow, (0, 0), px(h.width, h.height), k, 1.0, None, &[], |c| h.draw(c, &st, 6.0, 6.0));
+            a.dump(&format!("{dir}/{n}-all"));
+            if n == "dark" {
+                (h.usage.status, h.usage.fetched) = (Status::SignedOut, 0);
+                for mini in [false, true] {
+                    let st = Settings { mini, ..st.clone() };
+                    for _ in 0..200 { h.tick(&st, 0.05); }
+                    let _ = a.frame(Default::default(), &g, pal, st.glow, (0, 0), px(h.width, h.height), k, 1.0, None, &[], |c| h.draw(c, &st, 6.0, 6.0));
+                    a.dump(&format!("{dir}/out-{mini}"));
+                }
+            }
         }
     }
 }

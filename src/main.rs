@@ -37,11 +37,15 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const TRAY: u32 = WM_APP + 1;
 const DATA: u32 = WM_APP + 2;
 const SHOW: u32 = WM_APP + 3;
+/// Sent by the account window: look again now.
+pub const LOOK: u32 = WM_APP + 4;
 
 /// Window messages only queue these; the main loop handles them, so no handler ever re-enters another.
 enum Ev { Down(HWND, i32, i32), Move(HWND, i32, i32), Up(HWND, i32, i32), Wheel(i32), Leave, Menu, Key(u16), Blur, Data, Display, Screen(bool), Taskbar, Quit }
 thread_local! { static EVENTS: RefCell<Vec<Ev>> = const { RefCell::new(Vec::new()) } }
 static USAGE: Mutex<Option<usage::Usage>> = Mutex::new(None);
+/// The 5-hour percentage at each reading, for the logs thread.
+static SEEN: Mutex<Vec<(i64, f32)>> = Mutex::new(Vec::new());
 static LOGS: Mutex<Option<logs::Snapshot>> = Mutex::new(None);
 /// (refresh now, start of the 5-hour window, time of the last token use, time of the last limit reading)
 static POLL: Mutex<(bool, i64, i64, i64)> = Mutex::new((false, 0, 0, 0));
@@ -49,11 +53,13 @@ static POLL: Mutex<(bool, i64, i64, i64)> = Mutex::new((false, 0, 0, 0));
 static ON_GRIP: AtomicU8 = AtomicU8::new(0);
 static POKE: Condvar = Condvar::new();
 
+fn refresh() { POLL.lock().unwrap().0 = true; POKE.notify_all() }
 fn push(e: Ev) { EVENTS.with(|q| q.borrow_mut().push(e)) }
 
 extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let (x, y) = ((l.0 & 0xFFFF) as i16 as i32, (l.0 >> 16 & 0xFFFF) as i16 as i32);
     match m {
+        LOOK => refresh(),
         WM_LBUTTONDOWN => push(Ev::Down(h, x, y)),
         WM_LBUTTONUP => push(Ev::Up(h, x, y)),
         WM_MOUSEMOVE => push(Ev::Move(h, x, y)),
@@ -231,7 +237,8 @@ impl App {
                 if (before.accent, before.ivory) != (self.st.accent, self.st.ivory) { self.set_icon() }
             }
             Act::Close => self.close_panel(),
-            Act::Refresh => { POLL.lock().unwrap().0 = true; POKE.notify_all() }
+            Act::Refresh => refresh(),
+            Act::Connect => setup::open_account(),
             Act::Hide => { self.hidden = !self.hidden; self.panel.hud_hidden = self.hidden }
             Act::Update => { let h = self.hud_w.0 as isize; update::press(move || wake(h)) }
             Act::Quit => return true,
@@ -419,6 +426,7 @@ fn usage_thread(hwnd: isize) {
             if let Some(t) = u.five.resets { g.1 = t - logs::WINDOW }
             g.3 = u.fetched;
         }
+        *SEEN.lock().unwrap() = u.seen.clone();
         *USAGE.lock().unwrap() = Some(u.clone());
         unsafe { let _ = PostMessageW(Some(HWND(hwnd as _)), DATA, WPARAM(0), LPARAM(0)); }
     };
@@ -433,10 +441,13 @@ fn usage_thread(hwnd: isize) {
                 let mut g = POLL.lock().unwrap();
                 let now = now_ms();
                 let reset = u.five.resets.is_some_and(|t| t < now);
-                let gap = if now - g.2 < 180_000 || reset || u.status != usage::Status::Ok { u.pace } else { u.pace.max(300) };
+                // Use on the web or a phone only shows as a moving percentage, so that counts as being in use too.
+                let gap = if now - g.2 < 180_000 || u.moved() || reset || u.status != usage::Status::Ok { u.pace } else { u.pace.max(300) };
                 // A manual refresh is honoured at most every 10 seconds, and never during a back-off.
                 let gap = if g.0 { 10 } else { gap };
-                if now >= u.not_before.max(u.fetched + gap * 1000) { g.0 = false; break }
+                // Something the user just fixed, such as signing in, need not wait.
+                let hold = if g.0 && u.status.needs_user() { 0 } else { u.not_before };
+                if now >= hold.max(u.fetched + gap * 1000) { g.0 = false; break }
                 drop(POKE.wait_timeout(g, Duration::from_secs(2)).unwrap());
             }
             // Claude Code may have looked up the limits itself; that saves us a request.
@@ -461,7 +472,8 @@ fn logs_thread(hwnd: isize) {
     let mut watch = open();
     loop {
         let (since, read) = { let g = POLL.lock().unwrap(); (g.1.max(now_ms() - logs::WINDOW), g.3) };
-        let s = l.scan(since, read);
+        let seen = SEEN.lock().unwrap().clone();
+        let s = l.scan(since, read, &seen);
         if s != last {
             if let Some(t) = s.sessions.iter().map(|s| s.last).max() { POLL.lock().unwrap().2 = t }
             last = s.clone();
