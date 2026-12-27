@@ -383,7 +383,7 @@ impl App {
                 let (p, st, t, slow) = (&self.panel, &self.st, self.t, self.slow);
                 let parts = if full || busy { None } else { Some(&[][..]) };
                 self.fx.clear();
-                if st.motion < 2 && p.open == 1.0 { self.fx.push(beam(PAD, PAD, panel::W, p.height, t)) }
+                if st.motion < 2 && st.sweep && p.open == 1.0 { self.fx.push(beam(PAD, PAD, panel::W, p.height, t)) }
                 let _ = self.panel_s.frame(self.panel_w, &self.g, pal, st.glow, self.panel_at, size, self.panel_scale, p.open, parts, &self.fx, |c| p.draw(c, st, slow));
             } else {
                 unsafe { let _ = ShowWindow(self.panel_w, SW_HIDE); }

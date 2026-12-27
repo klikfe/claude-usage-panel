@@ -174,7 +174,7 @@ impl Hud {
     pub fn fx(&self, st: &Settings, t: f32, out: &mut Vec<Fx>) {
         out.clear();
         if self.vis.mini > 0.0 { return }
-        if st.motion < 2 { out.push(beam(PAD, PAD, self.width, self.height, t)) }
+        if st.motion < 2 && st.sweep { out.push(beam(PAD, PAD, self.width, self.height, t)) }
         let top = self.layout().sessions;
         for r in self.rows.iter().filter(|r| r.s.busy) {
             let y = top + 47.0 + r.y * 40.0;

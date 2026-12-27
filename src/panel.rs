@@ -29,7 +29,7 @@ pub const W: f32 = 380.0;
 const IN: f32 = 20.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Id { Tab, Preset, Width, Menu, Left, Round, ResetAt, Warn, Crit, Notify, Period, Line, Range, Breakdown, Models, Sort, Active, Theme, Gauges, Motion, Corner, Size, Glass, Glow, Gap, Rows, Name, Clock, Seconds, H24, Flow, Sessions, Topmost, Through, Cached, Startup, Full, Accent(usize), Close, Refresh, Hide, Reset, ResetSize, Update, Auto, Style, Quit }
+pub enum Id { Tab, Preset, Width, Menu, Left, Round, ResetAt, Warn, Crit, Notify, Period, Line, Range, Breakdown, Models, Sort, Active, Theme, Gauges, Motion, Corner, Size, Glass, Glow, Gap, Rows, Name, Clock, Seconds, H24, Flow, Sessions, Topmost, Through, Cached, Startup, Full, Accent(usize), Close, Refresh, Hide, Reset, ResetSize, Update, Auto, Style, Sweep, Quit }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act { None, Changed, Close, Refresh, Hide, Update, Quit }
 
@@ -68,6 +68,7 @@ impl Panel {
                     row(&mut y, Id::Motion, "Motion", Kind::Choice(&["Full", "Calm", "Off"]));
                     row(&mut y, Id::Glass, "Glass", Kind::Slider(0.2, 1.0));
                     row(&mut y, Id::Glow, "Glow", Kind::Slider(0.0, 1.0));
+                    switches = &[(Id::Sweep, "Sliding line")];
                 }
                 1 => {
                     row(&mut y, Id::Preset, "Preset", Kind::Choice(&["Small", "Medium", "Large", "Huge"]));
@@ -128,7 +129,7 @@ impl Panel {
     fn get(&self, s: &Settings, id: Id) -> f32 {
         let b = |x: bool| x as u8 as f32;
         match id {
-            Id::Theme => b(s.ivory), Id::Style => b(s.mini), Id::Auto => b(s.auto_update), Id::Gauges => b(s.bars), Id::Motion => s.motion as f32, Id::Corner => s.corner as f32,
+            Id::Theme => b(s.ivory), Id::Style => b(s.mini), Id::Sweep => b(s.sweep), Id::Auto => b(s.auto_update), Id::Gauges => b(s.bars), Id::Motion => s.motion as f32, Id::Corner => s.corner as f32,
             Id::Size => s.scale, Id::Glass => s.glass, Id::Glow => s.glow, Id::Gap => s.gap, Id::Rows => s.max_sessions,
             Id::Tab => self.tab as f32, Id::Width => s.width, Id::Menu => s.menu_scale, Id::Left => b(s.left), Id::Round => b(s.round_up), Id::ResetAt => b(s.reset_time),
             Id::Preset => (0..4).min_by(|a, b| (PRESETS[*a] - s.scale).abs().total_cmp(&(PRESETS[*b] - s.scale).abs())).unwrap() as f32,
@@ -142,7 +143,7 @@ impl Panel {
     fn set(&mut self, s: &mut Settings, id: Id, v: f32) {
         let on = v > 0.5;
         match id {
-            Id::Theme => s.ivory = on, Id::Style => s.mini = on, Id::Auto => s.auto_update = on, Id::Gauges => s.bars = on, Id::Motion => s.motion = v as usize, Id::Corner => s.corner = v as usize,
+            Id::Theme => s.ivory = on, Id::Style => s.mini = on, Id::Sweep => s.sweep = on, Id::Auto => s.auto_update = on, Id::Gauges => s.bars = on, Id::Motion => s.motion = v as usize, Id::Corner => s.corner = v as usize,
             Id::Tab => if self.tab != v as usize { self.tab = v as usize; self.fade = 0.0 },
             Id::Preset => s.scale = PRESETS[v as usize], Id::Width => s.width = (v / 4.0).round() * 4.0, Id::Menu => s.menu_scale = (v * 20.0).round() / 20.0,
             Id::Left => s.left = on, Id::Round => s.round_up = on, Id::ResetAt => s.reset_time = on, Id::Notify => s.notify = on,
@@ -414,6 +415,10 @@ mod tests {
         p.tab = 0;
         let q = p.items.iter().find(|i| i.id == Id::Rows).unwrap().q;
         assert!(p.at(q.x + 5.0, q.y + 5.0).is_none_or(|i| p.items[i].id != Id::Rows));
+        p.tab = 0;
+        let lines = |s: &Settings| { let mut h = crate::hud::Hud::new(); h.tick(s, 0.1); let mut v = vec![]; h.fx(s, 1.0, &mut v); v.len() };
+        assert_eq!(lines(&s), 1);
+        assert!(click(&mut p, &mut s, Id::Sweep, 0.9) == Act::Changed && !s.sweep && lines(&s) == 0);
         p.tab = 2;
         assert!(click(&mut p, &mut s, Id::Round, 0.9) == Act::Changed && s.round_up);
         p.tab = 3;

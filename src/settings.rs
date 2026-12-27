@@ -17,6 +17,8 @@ pub struct Settings {
     pub scale: f32,
     pub glass: f32,
     pub glow: f32,
+    /// The line that slides down the panel and the menu.
+    pub sweep: bool,
     /// 0 top left, 1 top right, 2 bottom left, 3 bottom right
     pub corner: usize,
     pub gap: f32,
@@ -57,7 +59,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            accent: 0, ivory: false, bars: true, mini: false, auto_update: true, motion: 0, scale: 1.0, glass: 0.92, glow: 0.7, corner: 1, gap: 14.0,
+            accent: 0, ivory: false, bars: true, mini: false, auto_update: true, motion: 0, scale: 1.0, glass: 0.92, glow: 0.7, sweep: true, corner: 1, gap: 14.0,
             monitor: (0, 0), name: true, clock: true, seconds: true, h24: false, flow: true, sessions: true, width: 316.0, menu_scale: 1.0, left: false, round_up: false, reset_time: false, warn: 75.0, crit: 90.0, notify: false,
             period: 0, line: false, range: 0, breakdown: false, models: false, by_size: false, active_only: false, max_sessions: 4.0,
             cache_reads: false, topmost: true, click_through: false, hide_fullscreen: false,
