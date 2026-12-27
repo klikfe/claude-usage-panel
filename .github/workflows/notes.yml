@@ -1,0 +1,25 @@
+# Puts notes/<version>.md on that version's release page whenever the file changes.
+name: Release notes
+on:
+  push:
+    branches: [main]
+    paths: ["notes/**"]
+permissions:
+  contents: write
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Update release pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for f in $(git diff --name-only --diff-filter=AM HEAD~1 -- notes); do
+            tag=$(basename "$f" .md)
+            # The release may still be building.
+            for i in $(seq 1 40); do gh release view "$tag" >/dev/null 2>&1 && break; sleep 15; done
+            gh release edit "$tag" --notes-file "$f"
+          done

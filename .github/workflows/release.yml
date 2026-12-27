@@ -27,4 +27,5 @@ jobs:
           @{ version = $version; sha256 = $sha } | ConvertTo-Json | Set-Content latest.json -Encoding utf8NoBOM
           git fetch --force origin "refs/tags/$($env:TAG):refs/tags/$($env:TAG)"
           git tag -l --format='%(contents)' $env:TAG | Set-Content notes.md -Encoding utf8NoBOM
+          if (Test-Path "notes/$($env:TAG).md") { Copy-Item "notes/$($env:TAG).md" notes.md }
           gh release create $env:TAG ClaudeUsageSetup.exe latest.json --title "Version $version" --notes-file notes.md --latest

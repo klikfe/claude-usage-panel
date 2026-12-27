@@ -35,4 +35,5 @@ One exe is the setup, the app and the uninstaller. Releases are built by GitHub 
 
 - **Once:** create an empty public repository named `claude-usage-panel`, then in this folder run `git init -b main` and `git remote add origin https://github.com/klikfe/claude-usage-panel.git`. For another account or name, change `REPO` in `src/update.rs` first: installed copies look for updates there.
 - **Each update:** `.\release.ps1 1.0.1 "What changed"`. It tests and builds, then pushes. GitHub publishes the setup a few minutes later, and installed panels update within about six hours, or at their next start.
+- **Longer descriptions:** write `notes/v1.0.1.md` before running the script and it becomes the release page text. Edit and push it later to change the page.
 - **Build by hand:** `cargo build --release`, then rename `target/release/ClaudeUsage.exe` to `ClaudeUsageSetup.exe`.
