@@ -1,0 +1,30 @@
+# Runs when release.ps1 pushes a version tag: tests, builds and publishes the setup that the app updates from.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check, build and publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = $env:TAG.TrimStart('v')
+          if (-not (Select-String -Path Cargo.toml -SimpleMatch "version = `"$version`"" -Quiet)) { throw "Cargo.toml does not say $version" }
+          cargo test --release --locked
+          cargo build --release --locked
+          Copy-Item target/release/ClaudeUsage.exe ClaudeUsageSetup.exe
+          $sha = (Get-FileHash ClaudeUsageSetup.exe -Algorithm SHA256).Hash.ToLower()
+          @{ version = $version; sha256 = $sha } | ConvertTo-Json | Set-Content latest.json -Encoding utf8NoBOM
+          git fetch --force origin "refs/tags/$($env:TAG):refs/tags/$($env:TAG)"
+          git tag -l --format='%(contents)' $env:TAG | Set-Content notes.md -Encoding utf8NoBOM
+          gh release create $env:TAG ClaudeUsageSetup.exe latest.json --title "Version $version" --notes-file notes.md --latest
