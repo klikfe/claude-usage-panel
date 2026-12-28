@@ -38,7 +38,13 @@ pub struct Usage {
     /// The 5-hour percentage at each reading of the last hours. It counts use on every device.
     #[serde(default)]
     pub seen: Vec<(i64, f32)>,
+    /// Claude's own split of this week's use: chats, Claude Code and so on.
+    #[serde(default)]
+    pub apps: Vec<App>,
 }
+/// Percent of the weekly limit used through one part of Claude, on every device.
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
+pub struct App { pub key: String, pub name: String, pub pct: f32 }
 
 fn cache() -> std::path::PathBuf { crate::settings::folder().join("usage.json") }
 impl Usage {
@@ -133,6 +139,10 @@ fn apply(v: &Value, u: &mut Usage) -> bool {
     let (df, dw) = (five.pct - u.five.pct, week.pct - u.week.pct);
     if u.fetched > 0 && five.resets == u.five.resets && week.resets == u.week.resets && df >= 5.0 && dw > 0.0 { u.ratio = (dw / df).clamp(0.02, 1.0) }
     (u.five, u.week) = (five, week);
+    // "percent" is the share of the week's use; its "percent_of_limit" is the same rounded to whole percents.
+    u.apps = v["seven_day_breakdown"]["rows"].as_array().into_iter().flatten().filter_map(|a| Some(App {
+        key: a["key"].as_str()?.into(), name: a["display_name"].as_str()?.into(), pct: a["percent"].as_f64()? as f32 / 100.0 * u.week.pct,
+    })).take(8).collect();
     // Per-model weekly limits exist only on some plans.
     u.extra = v["limits"].as_array().into_iter().flatten()
         .filter(|l| l["group"] == "weekly" && l["kind"] != "weekly_all")
@@ -188,7 +198,10 @@ mod tests {
           "limits":[{"kind":"weekly_all","group":"weekly","percent":21},{"kind":"weekly_scoped","group":"weekly","percent":40,"scope":{"model":{"display_name":"Opus"}}}]}"#, &mut u));
         assert_eq!((u.five.pct, u.week.pct, u.week.resets), (11.0, 20.7, None));
         assert_eq!((u.extra.len(), u.extra[0].label.as_str(), u.extra[0].pct), (1, "Weekly, Opus", 40.0));
-        assert!(!parse(b"{\"error\":1}", &mut u));
+        assert!(!parse(b"{\"error\":1}", &mut u) && u.apps.is_empty());
+        let mut w = Usage::default();
+        assert!(parse(br#"{"five_hour":{"utilization":1},"seven_day":{"utilization":28,"utilization_precise":20.0},"seven_day_breakdown":{"rows":[{"key":"claude_code","display_name":"Claude Code","percent":95},{"key":"chat","display_name":"Chats","percent":5}]}}"#, &mut w));
+        assert_eq!(w.apps[1], App { key: "chat".into(), name: "Chats".into(), pct: 1.0 });
         // Claude Code's saved reading: used when newer and for the same account, ignored otherwise.
         let p = |at: i64, id: &str| format!(r#"{{"oauthAccount":{{"displayName":"Ed","organizationType":"claude_max","accountUuid":"a"}},"cachedUsageUtilization":{{"fetchedAtMs":{at},"accountUuid":"{id}","utilization":{{"five_hour":{{"utilization":33}},"seven_day":{{"utilization":44}}}}}}}}"#);
         u.fetched = 100;

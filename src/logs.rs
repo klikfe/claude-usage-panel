@@ -60,8 +60,6 @@ pub struct Snapshot {
     pub weight: (f64, f64),
     /// What the 5-hour limit gained while this PC was in use, and over how many stretches between readings.
     pub gain: (f32, u32),
-    /// What it gained while this PC was idle, so on the web, a phone or another computer.
-    pub away: f32,
     /// No Claude Code use on this PC for a week.
     pub quiet: bool,
 }
@@ -212,7 +210,7 @@ impl Logs {
         self.seen.retain(|_, v| v.0 >= cutoff);
 
         let mut snap = Snapshot { quiet: now - self.latest > 7 * 86_400_000, ..Default::default() };
-        (snap.weight, snap.gain, snap.away) = weigh(self.events.iter().map(|e| (e.ms, e.t.weight())), since, read, seen);
+        (snap.weight, snap.gain) = weigh(self.events.iter().map(|e| (e.ms, e.t.weight())), since, read, seen);
         let mut map: HashMap<u64, Session> = HashMap::new();
         let mut models = vec![[Tokens::default(); 2]; self.models.len()];
         for e in &self.events {
@@ -260,25 +258,19 @@ impl Logs {
 
 /// Sets use on this PC against what the limit gained, only over the stretches between readings when this PC
 /// was in use, so that use on other devices is not mistaken for ours.
-/// Returns (weight in those stretches, weight since the last reading), (percent gained in them, how many),
-/// and the percent gained in the stretches when this PC was idle.
-fn weigh(events: impl Iterator<Item = (i64, f64)>, since: i64, read: i64, seen: &[(i64, f32)]) -> ((f64, f64), (f32, u32), f32) {
+/// Returns (weight in those stretches, weight since the last reading), (percent gained in them, how many).
+fn weigh(events: impl Iterator<Item = (i64, f64)>, since: i64, read: i64, seen: &[(i64, f32)]) -> ((f64, f64), (f32, u32)) {
     let points: Vec<(i64, f32)> = std::iter::once((since, 0.0)).chain(seen.iter().copied().filter(|s| s.0 > since && s.0 <= read)).collect();
     let mut used = vec![0.0; points.len()];
-    // Use within a minute of a stretch may belong to it, so then it cannot be called idle.
-    let mut near = vec![false; points.len()];
     let mut after = 0.0;
     for (ms, w) in events {
-        let (a, b) = (points.partition_point(|p| p.0 < ms - 60_000), points.partition_point(|p| p.0 <= ms + 60_000));
-        for n in near.iter_mut().take(b + 1).skip(a) { *n = true }
         if ms > read { after += w } else if ms >= since { if let Some(u) = used.get_mut(points.partition_point(|p| p.0 < ms).max(1)) { *u += w } }
     }
-    let (mut gain, mut n, mut away) = (0.0, 0, 0.0);
+    let (mut gain, mut n) = (0.0, 0);
     for i in 1..points.len() {
-        let g = crate::usage::gained(points[i - 1].1, points[i].1);
-        if used[i] > 0.0 { gain += g; n += 1 } else if !near[i] { away += g }
+        if used[i] > 0.0 { gain += crate::usage::gained(points[i - 1].1, points[i].1); n += 1 }
     }
-    ((used.iter().sum(), after), (gain, n), away)
+    ((used.iter().sum(), after), (gain, n))
 }
 
 #[cfg(test)]
@@ -289,10 +281,8 @@ mod tests {
         let m = |v: i64| v * 6_000; // so 100 is ten minutes
         let seen = [(m(100), 10.0), (m(200), 30.0), (m(300), 50.0), (m(400), 52.0)];
         // Only the last stretch had use here: 2% for a weight of 4, not 52%.
-        assert_eq!(weigh([(m(350), 4.0), (m(450), 1.0)].into_iter(), 0, m(400), &seen), ((4.0, 1.0), (2.0, 1), 50.0));
-        assert_eq!(weigh([(m(50), 5.0), (m(150), 10.0), (m(250), 10.0), (m(350), 1.0)].into_iter(), 0, m(400), &seen), ((26.0, 0.0), (52.0, 4), 0.0));
-        // Use just after a reading leaves the stretch before it in doubt.
-        assert_eq!(weigh([(m(305), 4.0)].into_iter(), 0, m(400), &seen).2, 30.0);
+        assert_eq!(weigh([(m(350), 4.0), (m(450), 1.0)].into_iter(), 0, m(400), &seen), ((4.0, 1.0), (2.0, 1)));
+        assert_eq!(weigh([(m(50), 5.0), (m(150), 10.0), (m(250), 10.0), (m(350), 1.0)].into_iter(), 0, m(400), &seen), ((26.0, 0.0), (52.0, 4)));
     }
     use std::io::Write;
     #[test]

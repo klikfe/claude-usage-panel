@@ -14,7 +14,7 @@ const IN: f32 = 18.0;
 struct Row { s: crate::logs::Session, y: f32, vis: f32, shown: f64, flash: f32, delta: u64, here: bool }
 
 #[derive(Default)]
-struct Vis { name: f32, clock: f32, bars: f32, flow: f32, sessions: f32, secs: f32, extra: f32, left: f32, line: f32, breakdown: f32, models: f32, mini: f32, all: f32, away: f32 }
+struct Vis { name: f32, clock: f32, bars: f32, flow: f32, sessions: f32, secs: f32, extra: f32, left: f32, line: f32, breakdown: f32, models: f32, mini: f32, all: f32, apps: f32, local: f32 }
 
 /// One model's share of the tokens.
 struct Share { name: String, vis: f32, part: f32, shown: f64, here: bool }
@@ -38,8 +38,8 @@ pub struct Hud {
     rate: f64,
     /// Percent of the 5-hour limit used in the last hour.
     hour: f32,
-    /// Percent of the 5-hour limit used elsewhere in this window.
-    away: f32,
+    /// Use outside this PC's sessions, by part of Claude.
+    apps: Vec<crate::usage::App>,
     busy: f32,
     counted: (bool, usize),
     /// The last reading moved forward by the tokens used since: 5-hour, weekly.
@@ -66,7 +66,7 @@ pub fn percent(pct: f32, up: bool) -> String { text(step(pct, up), up) }
 
 impl Hud {
     pub fn new() -> Self {
-        Hud { usage: Usage::default(), logs: Snapshot::default(), rows: vec![], vis: Vis::default(), five: 0.0, week: 0.0, shares: vec![], extra: vec![], bins: [0.0; BINS], peak: 1.0, total: 0.0, split: [0.0; 4], rate: 0.0, hour: 0.0, away: 0.0, busy: 0.0, counted: (false, 0), now: (0.0, 0.0), rate_of: 0.0, primed: false, round_up: false, width: 316.0, height: 200.0 }
+        Hud { usage: Usage::default(), logs: Snapshot::default(), rows: vec![], vis: Vis::default(), five: 0.0, week: 0.0, shares: vec![], extra: vec![], bins: [0.0; BINS], peak: 1.0, total: 0.0, split: [0.0; 4], rate: 0.0, hour: 0.0, apps: vec![], busy: 0.0, counted: (false, 0), now: (0.0, 0.0), rate_of: 0.0, primed: false, round_up: false, width: 316.0, height: 200.0 }
     }
 
     /// Advances every animation. Returns (whole panel moving, only the live token area moving).
@@ -76,13 +76,17 @@ impl Hud {
         // Someone who does not use Claude Code here has no tokens or sessions to show, only the limits' own movement.
         let local = !self.logs.quiet || st.activity == 2;
         let everywhere = st.activity == 1 || !local;
+        // The sessions already show Claude Code. Chats stay listed at zero, so it is clear they are counted.
+        let apps: Vec<_> = self.usage.apps.iter().filter(|a| a.key == "chat" || (a.pct > 0.0 && !(local && a.key == "claude_code"))).cloned().collect();
+        if apps != self.apps { self.apps = apps; m = true }
         let v = &mut self.vis;
-        for (a, on) in [(&mut v.name, st.name && !self.usage.name.is_empty()), (&mut v.clock, st.clock), (&mut v.bars, st.bars), (&mut v.flow, st.flow), (&mut v.sessions, st.sessions && local), (&mut v.secs, st.seconds), (&mut v.extra, !self.usage.extra.is_empty()),
-            (&mut v.left, st.left), (&mut v.line, st.line), (&mut v.breakdown, st.breakdown && local), (&mut v.models, st.models && local), (&mut v.mini, st.mini), (&mut v.all, everywhere), (&mut v.away, self.logs.away >= 0.05)] {
+        for (a, on) in [(&mut v.name, st.name && !self.usage.name.is_empty()), (&mut v.clock, st.clock), (&mut v.bars, st.bars), (&mut v.flow, st.flow), (&mut v.sessions, st.sessions && (local || !self.apps.is_empty())), (&mut v.local, local), (&mut v.secs, st.seconds), (&mut v.extra, !self.usage.extra.is_empty()),
+            (&mut v.left, st.left), (&mut v.line, st.line), (&mut v.breakdown, st.breakdown && local), (&mut v.models, st.models && local), (&mut v.mini, st.mini), (&mut v.all, everywhere)] {
             if self.primed { m |= ease(a, b(on), 11.0, dt, 0.003) } else { *a = b(on) }
         }
         let wide = if st.mini { MINI } else { st.width };
         if self.primed { m |= ease(&mut self.width, wide, 16.0, dt, 0.2) } else { self.width = wide }
+        m |= ease(&mut self.vis.apps, self.apps.len() as f32, 10.0, dt, 0.01);
         self.estimate();
         m |= ease(&mut self.five, self.now.0, 4.0, dt, 0.02);
         m |= ease(&mut self.week, self.now.1, 4.0, dt, 0.02);
@@ -141,7 +145,6 @@ impl Hud {
         self.shares.retain(|s| s.here || s.vis > 0.0);
         if !self.shares.is_sorted_by(|a, b| a.part >= b.part) { self.shares.sort_by(|a, b| b.part.total_cmp(&a.part)) }
 
-        if self.logs.away >= 0.05 { m |= ease(&mut self.away, self.logs.away, 5.0, dt, 0.02) }
         let now = now_ms();
         let flow = if everywhere { self.usage.gains(now, STEPS[st.range] * 60_000) } else { self.logs.flow[st.range].map(|t| of(&t) as f32) };
         if everywhere { m |= ease(&mut self.hour, self.usage.gains::<1>(now, 3_600_000)[0], 5.0, dt, 0.02) }
@@ -206,8 +209,8 @@ impl Hud {
         let shares: f32 = self.shares.iter().map(|s| s.vis).sum();
         let sessions = models + (12.0 + 30.0 * shares) * v.models * shares.min(1.0);
         let rows: f32 = self.rows.iter().map(|r| r.vis).sum::<f32>() * 40.0;
-        let empty = (1.0 - self.rows.iter().map(|r| r.vis).fold(0.0, f32::max)) * 30.0;
-        let sh = (34.0 + rows + empty + 40.0 * v.away) * v.sessions;
+        let empty = (1.0 - self.rows.iter().map(|r| r.vis).fold(0.0, f32::max)) * 30.0 * v.local;
+        let sh = (34.0 + rows + empty + 40.0 * v.apps) * v.sessions;
         Tops { clock, gauges, extra, flow, parts, models, sessions, sh, end: sessions + sh + 12.0 }
     }
 
@@ -457,17 +460,22 @@ impl Hud {
     fn sessions(&self, c: &Canvas, st: &Settings) {
         let p = c.pal;
         c.line(IN, 0.5, self.width - IN, 0.5, 1.0, p.line, 0.1);
-        c.text("Sessions", Font::Value, r(IN, 9.0, 120.0, 20.0), Align::L, p.text, 1.0);
-        c.text(&format!("{} tokens {}", commas(self.total as u64), if st.period == 1 { "today" } else { "this window" }), Font::Small, r(self.width - IN - 200.0, 10.0, 200.0, 18.0), Align::R, p.dim, 1.0);
-        if self.rows.is_empty() { c.text(if st.active_only { "No active sessions" } else { "No sessions yet" }, Font::Small, r(IN, 32.0, 240.0, 22.0), Align::L, p.dim, 1.0) }
-        // Claude shares no token counts or chats from the web or a phone, only what they add to the limit.
-        let a = self.vis.away;
-        if a > 0.0 {
-            c.with((1.0 - a) * 14.0, self.layout().sh / self.vis.sessions.max(0.01) - 40.0 * a, a, || {
+        let here = self.vis.local > 0.5;
+        c.text(if here { "Sessions" } else { "This week" }, Font::Value, r(IN, 9.0, 120.0, 20.0), Align::L, p.text, 1.0);
+        if here {
+            c.text(&format!("{} tokens {}", commas(self.total as u64), if st.period == 1 { "today" } else { "this window" }), Font::Small, r(self.width - IN - 200.0, 10.0, 200.0, 18.0), Align::R, p.dim, 1.0);
+            if self.rows.is_empty() { c.text(if st.active_only { "No active sessions" } else { "No sessions yet" }, Font::Small, r(IN, 32.0, 240.0, 22.0), Align::L, p.dim, 1.0) }
+        }
+        // Claude gives no tokens or titles for these, only their part of the weekly limit.
+        let top = self.layout().sh / self.vis.sessions.max(0.01) - 40.0 * self.vis.apps;
+        for (i, a) in self.apps.iter().enumerate() {
+            let vis = (self.vis.apps - i as f32).clamp(0.0, 1.0);
+            c.with((1.0 - vis) * 14.0, top + 40.0 * i as f32, vis, || {
                 c.dot(IN + 4.0, 13.0, 3.0, p.accent, 0.8);
-                c.text("Web, phone and others", Font::Body, r(IN + 16.0, 3.0, 190.0, 19.0), Align::L, p.text, 1.0);
-                c.text(&format!("+{:.1}%", self.away), Font::Value, r(self.width - IN - 70.0, 3.0, 70.0, 19.0), Align::R, p.text, 1.0);
-                c.text("Added to your 5-hour limit", Font::Small, r(IN + 16.0, 20.0, 200.0, 15.0), Align::L, p.dim, 1.0);
+                c.text(&a.name, Font::Body, r(IN + 16.0, 3.0, 170.0, 19.0), Align::L, p.text, 1.0);
+                c.text(&percent(a.pct, self.round_up), Font::Value, r(self.width - IN - 70.0, 3.0, 70.0, 19.0), Align::R, p.text, 1.0);
+                c.text(match a.key.as_str() { "chat" => "Web, phone and desktop", "claude_code" => "All computers", _ => "All devices" }, Font::Small, r(IN + 16.0, 20.0, 170.0, 15.0), Align::L, p.dim, 1.0);
+                c.text("of weekly limit", Font::Small, r(self.width - IN - 110.0, 20.0, 110.0, 15.0), Align::R, p.dim, 1.0);
             });
         }
         for row in &self.rows {
@@ -527,6 +535,13 @@ mod tests {
         assert_eq!(run(&mut h, &st), (0.0, 1.0, 0.0));
         h.logs.quiet = true;
         assert_eq!(run(&mut h, &st), (1.0, 0.0, 3.0));
+        let app = |k: &str, pct| crate::usage::App { key: k.into(), name: k.into(), pct };
+        h.usage.apps = vec![app("claude_code", 9.0), app("chat", 0.0), app("cowork", 0.0)];
+        assert_eq!((run(&mut h, &st).1, h.apps.len()), (1.0, 2));
+        h.logs.quiet = false;
+        run(&mut h, &st);
+        assert_eq!((h.apps.len(), h.apps[0].key.as_str()), (1, "chat"));
+        (h.logs.quiet, h.usage.apps) = (true, vec![]);
         st.activity = 2;
         assert_eq!(run(&mut h, &st).1, 1.0);
         (st.activity, h.logs.quiet) = (1, false);
@@ -574,9 +589,8 @@ mod bench {
             let st = Settings { ivory, accent, ..Default::default() };
             let pal = Palette::of(&st);
             let mut h = Hud::new();
-            h.usage = Usage { status: Status::Ok, plan: "Pro".into(), name: "Account".into(), fetched: now_ms(), five: Limit { label: "5-hour".into(), pct: 41.7, resets: Some(now_ms() + 7_000_000) }, week: Limit { label: "Weekly".into(), pct: 78.0, resets: Some(now_ms() + 300_000_000) }, extra: vec![], ..Default::default() };
+            h.usage = Usage { status: Status::Ok, plan: "Pro".into(), name: "Account".into(), fetched: now_ms(), five: Limit { label: "5-hour".into(), pct: 41.7, resets: Some(now_ms() + 7_000_000) }, week: Limit { label: "Weekly".into(), pct: 78.0, resets: Some(now_ms() + 300_000_000) }, extra: vec![], apps: [("claude_code", "Claude Code", 70.0), ("chat", "Chats", 7.4), ("cowork", "Cowork", 0.6)].map(|(k, n, pct)| crate::usage::App { key: k.into(), name: n.into(), pct }).to_vec(), ..Default::default() };
             h.logs.sessions = (0..2).map(|i| crate::logs::Session { key: i, name: "Session name".into(), project: "project".into(), model: "Opus 5.6".into(), busy: i == 0, used: [Tokens { input: 1200, write: 98000, read: 2400000, output: 24256 }; 2], ..Default::default() }).collect();
-            h.logs.away = 3.2;
             h.logs.models = vec![("Opus 5.6".into(), [Tokens { input: 900, ..Default::default() }; 2]), ("Haiku 5.5".into(), [Tokens { input: 200, ..Default::default() }; 2])];
             (h.logs.weight, h.logs.gain) = ((100.0, 2.0), (41.7, 4));
             for (i, b) in h.logs.flow[0].iter_mut().enumerate() { b.input = (i as u64 * 7919) % 1000 }
